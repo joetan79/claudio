@@ -7,6 +7,7 @@ import { recordUsage } from './usage.js';
 import { aiComplete } from './ai.js';
 import { getAiSettings } from './settings.js';
 import { pickSongbookSample } from './songbook.js';
+import { pickDiscoverySample, songKey } from './discovery.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, '../../data');
@@ -178,7 +179,7 @@ Always respond with valid JSON only. No explanation outside the JSON.`,
 
 13. say 里提具体歌名要克制：最多点名 1-2 首（通常是最想安利的那首），其余用"这几首""整组""后面几首"这类概括说法带过，不要逐首报幕式地把 7 首的名字都念一遍——这样即使个别候选歌曲最终因搜索不到而被替换，你说的话也不会跟实际播的歌对不上
 
-14. 参考曲库：如果 user turn 里出现"参考曲库"区块，这是一份预先验证过真实存在、可正常播放的候选歌曲池（格式：歌名|歌手|年份）——优先从这份列表里选；列表外的歌依然可以选，但必须是第 10 条要求的"你高度确定真实存在"的作品，不能因为曲库存在就降低对列表外歌曲的确定性要求。如果 user turn 里还有"已听过"区块，里面列出的歌（不论是否来自参考曲库）本次一律不能选`,
+14. 参考曲库与新鲜候选：user turn 里可能有两个候选区块——"参考曲库"（预先验证过的常备金曲，格式：歌名|歌手|年份）和"新鲜候选"（此刻正在榜单/热门歌单上的真实歌曲，格式：歌名|歌手|年份|来源）。两者都只是灵感来源，不是必选清单：7 首里参考曲库最多选 2 首；除非听众这次指定了特定歌手/年代/歌曲，至少 3 首要来自"新鲜候选"（挑符合听众品味和此刻情境的，不合适的就跳过）或是你高度确定真实存在、听众最近没听过的新发现。列表外的歌依然必须符合第 10 条的确定性要求。如果 user turn 里还有"已听过"区块，里面列出的歌（不论来自哪里）本次一律不能选；"常播歌手"区块里的歌手本次最多选 1 首`,
 
   // ⑤.5 Few-shot tone examples
   `# Few-shot Examples (tone reference only, do not copy verbatim — note how short these say lines are, well under the 80-character/60-word cap)
@@ -358,7 +359,7 @@ export async function djDecision(uid, userMessage, context, routedLang) {
   // model is told to treat this block.
   const songbookSample = pickSongbookSample(lang, message);
   const songbookBlock = songbookSample
-    ? `## 参考曲库（优先从这里选，格式：歌名|歌手|年份）\n${songbookSample.text}`
+    ? `## 参考曲库（常备金曲，本次最多选 2 首，格式：歌名|歌手|年份）\n${songbookSample.text}`
     : null;
 
   // Separate from the 20-song "Recent Plays" block above (which also drives
@@ -372,6 +373,25 @@ export async function djDecision(uid, userMessage, context, routedLang) {
   ).all(Date.now() - 60 * 24 * 60 * 60 * 1000);
   const excludeBlock = excludeSongs.length
     ? `## 已听过（最近60天内播放过，本次一律不能选，无论是否来自参考曲库）\n${excludeSongs.map(s => `${s.song_name}-${s.artist}`).join('、')}`
+    : null;
+
+  // 2026-12: live chart/playlist songs (NCM) so picks aren't limited to the
+  // model's memory + the static songbook. Already-played songs are removed
+  // up front (normalized keys, so "X (Official MV)" counts as played X).
+  const playedKeys = new Set(db.prepare('SELECT song_name, artist FROM plays').all()
+    .map(s => songKey(s.song_name, s.artist)));
+  const discovery = await pickDiscoverySample(lang, playedKeys);
+  const discoveryBlock = discovery
+    ? `## 新鲜候选（此刻榜单/热门歌单上的真实歌曲，格式：歌名|歌手|年份|来源；挑适合听众的，不必全用）\n${discovery.text}`
+    : null;
+
+  // Artists that dominated the last 30 days — the 10-song Recent Plays list
+  // is too short to notice e.g. 15 Taylor Swift plays spread over weeks.
+  const heavyArtists = db.prepare(
+    `SELECT artist, COUNT(*) c FROM plays WHERE played_at >= ? AND artist != '' GROUP BY artist HAVING c >= 4 ORDER BY c DESC LIMIT 6`
+  ).all(Date.now() - 30 * 24 * 60 * 60 * 1000);
+  const heavyBlock = heavyArtists.length
+    ? `## 常播歌手（最近30天播放很多次，除非听众点名，本次每位最多 1 首）\n${heavyArtists.map(a => `${a.artist}（${a.c}次）`).join('、')}`
     : null;
 
   // Everything below is per-user/per-request — none of it is byte-stable
@@ -394,7 +414,9 @@ export async function djDecision(uid, userMessage, context, routedLang) {
 
     // ④.6 Songbook reference pool + 60-day exclusion list (Phase 8I)
     ...(songbookBlock ? [songbookBlock] : []),
+    ...(discoveryBlock ? [discoveryBlock] : []),
     ...(excludeBlock ? [excludeBlock] : []),
+    ...(heavyBlock ? [heavyBlock] : []),
 
     // ⑤ Listener message
     `## Listener says\n"${message}"`,

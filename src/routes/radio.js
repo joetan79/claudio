@@ -397,13 +397,27 @@ router.get('/now', (req, res) => {
   }
 });
 
+// 2026-12: the client sometimes reports the raw YouTube video title
+// ("Taylor Swift - Anti-Hero (Official Lyric Video)"), which made history
+// dedup miss repeats. Strip the artist prefix and video decorations.
+const VIDEO_DECOR = /\s*[（(\[【][^)）\]】]*(official|mv|m\/v|lyric|audio|video|visualizer|歌词|歌詞|動態|动态|高音質|hd|4k)[^)）\]】]*[)）\]】]/gi;
+function cleanPlayedTitle(name, artist) {
+  let t = String(name || '').replace(VIDEO_DECOR, '').trim();
+  const a = String(artist || '').trim();
+  if (a && t.toLowerCase().startsWith(a.toLowerCase())) {
+    const rest = t.slice(a.length).replace(/^\s*[-–—|:：]\s*/, '');
+    if (rest && rest !== t.slice(a.length)) t = rest;
+  }
+  return t.replace(/^[『「《]|[』」》]$/g, '').trim() || String(name || '');
+}
+
 router.post('/played', (req, res) => {
   const { song_id, song_name, artist } = req.body ?? {};
   const db = getUserDb(req.user.uid);
 
   db.prepare(
     'INSERT INTO plays (song_id, song_name, artist, played_at) VALUES (?, ?, ?, ?)'
-  ).run(song_id ?? null, song_name ?? '', artist ?? '', Date.now());
+  ).run(song_id ?? null, cleanPlayedTitle(song_name, artist), artist ?? '', Date.now());
 
   res.json({ ok: true });
 });

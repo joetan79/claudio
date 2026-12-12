@@ -238,7 +238,7 @@ function sampleN(arr, n) {
   return out;
 }
 
-const SAMPLE_COUNT = 50; // within the spec's 40-60 target range
+const SAMPLE_COUNT = 20; // 2026-12: was 50 — a big "prefer these" pool made the same ~380 hits dominate
 
 // Random per-request sample (Phase 8I task 3/5) for prompt injection — a
 // fresh draw every call so repeat requests don't always see the same slice

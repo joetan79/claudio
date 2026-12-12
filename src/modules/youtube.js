@@ -32,6 +32,27 @@ const YOUTUBE_API_KEY = process.env.YOUTUBE_API_KEY;
 // individual network call directly is what actually bounds worst-case time.
 const SEARCH_CALL_TIMEOUT_MS = 3000;
 
+// Innertube circuit breaker (2026-12): when Google rate-limits this server's
+// IP ("automated queries" / every call timing out), each song wasted 2x3s on
+// the ytmusic + innertube tiers before reaching ytsr, so new songs often blew
+// the 10s budget and only songbook fast-path hits survived. After a failure,
+// skip both innertube tiers for INNERTUBE_COOLDOWN_MS and go straight to ytsr.
+const INNERTUBE_COOLDOWN_MS = 10 * 60 * 1000;
+let innertubeDownUntil = 0;
+
+async function guardInnertube(label, fn) {
+  if (Date.now() < innertubeDownUntil) return [];
+  try {
+    return await fn();
+  } catch (e) {
+    if (Date.now() >= innertubeDownUntil) {
+      console.warn(`[youtube] ${label} failed (${String(e.message || e).slice(0, 80)}); skipping innertube tiers for ${INNERTUBE_COOLDOWN_MS / 60000} min`);
+    }
+    innertubeDownUntil = Date.now() + INNERTUBE_COOLDOWN_MS;
+    return [];
+  }
+}
+
 function withTimeout(promise, ms, label) {
   return Promise.race([
     promise,
@@ -179,7 +200,7 @@ function passesFallbackFilters(title, durationSeconds, query, channel) {
 
 let innertubePromise = null;
 function getInnertube() {
-  if (!innertubePromise) innertubePromise = Innertube.create();
+  if (!innertubePromise) innertubePromise = Innertube.create().catch(e => { innertubePromise = null; throw e; });
   return innertubePromise;
 }
 
@@ -284,6 +305,10 @@ function orderByPreference(candidates) {
 }
 
 export async function searchYTMusic(query) {
+  return guardInnertube('ytmusic search', () => searchYTMusicRaw(query));
+}
+
+async function searchYTMusicRaw(query) {
   const yt = await getInnertube();
   const search = await withTimeout(yt.music.search(query, { type: 'song' }), SEARCH_CALL_TIMEOUT_MS, 'ytmusic search');
   const shelves = search.contents?.filterType(YTNodes.MusicShelf) || [];
@@ -312,6 +337,10 @@ async function searchVideosInnertube(yt, q, originalQuery) {
 }
 
 async function searchYouTubeInnertube(query) {
+  return guardInnertube('video search', () => searchYouTubeInnertubeRaw(query));
+}
+
+async function searchYouTubeInnertubeRaw(query) {
   const yt = await getInnertube();
   let videos = await searchVideosInnertube(yt, `${query} official audio`, query);
   if (!videos.length) videos = await searchVideosInnertube(yt, `${query} audio`, query);

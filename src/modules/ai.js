@@ -3,7 +3,7 @@
 // output_config.effort — Sonnet 4.5, Haiku 4.5, and dated/legacy ids reject
 // it with a 400, so this must stay an allowlist, not a blocklist.
 const ANTHROPIC_EFFORT = process.env.ANTHROPIC_EFFORT ?? 'low';
-const EFFORT_CAPABLE_MODEL_RE = /^claude-(opus-4-[5-8]|opus-5(-5)?|sonnet-4-6|sonnet-5|fable-5(-1)?|mythos-5(-1)?)$/;
+const EFFORT_CAPABLE_MODEL_RE = /^claude-(opus-4-[5-8]|opus-5(-5)?|sonnet-4-6|sonnet-5(-5)?|fable-5(-1)?|mythos-5(-1)?)$/;
 
 async function callAnthropic({ apiKey, model, system, messages, outputSchema }) {
   const useEffort = ANTHROPIC_EFFORT && ANTHROPIC_EFFORT !== 'off' && EFFORT_CAPABLE_MODEL_RE.test(model);
