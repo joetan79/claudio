@@ -42,6 +42,11 @@ router.post('/register', async (req, res) => {
   res.json({ ok: true, uid, username });
 });
 
+function multiDeviceEmails() {
+  return new Set((process.env.MULTI_DEVICE_EMAILS || '')
+    .split(',').map(s => s.trim().toLowerCase()).filter(Boolean));
+}
+
 router.post('/login', async (req, res) => {
   const { email, password } = req.body ?? {};
 
@@ -66,7 +71,12 @@ router.post('/login', async (req, res) => {
   const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
 
   db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now);
-  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+  // Single-device rule: a new login signs out every other session — except
+  // accounts listed in MULTI_DEVICE_EMAILS (comma-separated), which may stay
+  // signed in on several devices at once.
+  if (!multiDeviceEmails().has(String(user.email).toLowerCase())) {
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+  }
   db.prepare(
     'INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)'
   ).run(tokenHash, user.id, now, now + SESSION_TTL_MS);
